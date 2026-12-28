@@ -10,6 +10,7 @@
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -84,9 +85,30 @@ def sound_start(video, pcm):
     return int(np.argmax(c)) / 16000
 
 
-def read_moods(words, given, saved):
-    """每小句的语气 → [(语气, 开始, 结束)]。given 里有就照用，没有就问本机模型，并存一份方便手改。"""
+def output_path(a):
+    """成片放哪。自动取的名字带上起止时间，重名就加编号；自己指定的名字已经有了就停下来，不悄悄盖掉。"""
+    if a.out:
+        if a.out.exists() and not a.force:
+            raise SystemExit(f"{a.out} 已经有了。换个名字，或者加 --force 覆盖")
+        return a.out
+    name = re.sub(r'[\\/:*?"<>|\s]+', "_", a.text[:16] if a.text else a.audio.stem).strip("._") or "数字人"
+    if a.start or a.end:
+        name += f"_{a.start:g}-{a.end:g}秒" if a.end else f"_{a.start:g}秒起"
+    folder, n = ROOT.parent / "result", 1
+    while (out := folder / f"{name}{f'_{n}' if n > 1 else ''}.mp4").exists():
+        n += 1
+    return out
+
+
+def read_moods(words, given, saved, keep=True):
+    """每小句的语气 → [(语气, 开始, 结束)]。
+
+    given 或已有的 saved（可能手改过）照用，从不改写；都没有才问本机模型。keep：把模型的判断存进 saved。
+    """
     parts = moods.phrases(words)
+    if not given and saved.exists():
+        given = saved
+        print(f"沿用已有的语气文件 {saved}")
     if given:
         rows = json.loads(given.read_text(encoding="utf8"))
         if [r["text"] for r in rows] != [p[0] for p in parts]:
@@ -97,9 +119,10 @@ def read_moods(words, given, saved):
     else:
         with moods.LocalModel():
             names = moods.ask_model([p[0] for p in parts])
-        saved.parent.mkdir(parents=True, exist_ok=True)
-        saved.write_text("[\n" + ",\n".join("  " + json.dumps(dict(mood=m, text=p[0]), ensure_ascii=False) for m, p in zip(names, parts)) + "\n]\n", encoding="utf8")
-        print(f"语气存在 {saved}，改完用 --moods 指定它再跑一次")
+        if keep:
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            saved.write_text("[\n" + ",\n".join("  " + json.dumps(dict(mood=m, text=p[0]), ensure_ascii=False) for m, p in zip(names, parts)) + "\n]\n", encoding="utf8")
+            print(f"语气存在 {saved}，改完用 --moods 指定它再跑一次")
     print("\n".join(f"  {m}  {p[0]}" for m, p in zip(names, parts)))
     return [(m, s, e) for m, (_, s, e) in zip(names, parts)]
 
@@ -124,6 +147,7 @@ def main():
     p.add_argument("--start", type=float, default=0.)
     p.add_argument("--end", type=float)
     p.add_argument("-o", "--out", type=Path, help="输出视频（默认放在 result 里）")
+    p.add_argument("--force", action="store_true", help="-o 指定的文件已存在时覆盖它")
     p.add_argument("--face", default="default", help="faces 里的人头名")
     p.add_argument("--close", action="store_true", help="近景")
     p.add_argument("--size", default="1920x1080", help="画面尺寸，竖屏用 1080x1920")
@@ -133,6 +157,7 @@ def main():
     a = p.parse_args()
     if bool(a.audio) == bool(a.text):
         p.error("给一个配音文件，或者用 --text 给一段话")
+    out = output_path(a) if not a.no_video or a.out is None else a.out  # 先定好名字，免得配完音才发现写不了
     zip_, json_ = ROOT / f"faces/{a.face}.zip", ROOT / f"faces/{a.face}.json"
     if not zip_.exists():
         raise SystemExit(f"没有这个人头：{zip_}")
@@ -151,8 +176,7 @@ def main():
         units = visemes.to_units(words)
         if not units:
             raise SystemExit("这一段里没有字")
-        out = a.out or ROOT.parent / "result" / f"{(a.text or a.audio.stem)[:16]}.mp4"
-        marks = read_moods(words, a.moods, out.with_suffix(".语气.json")) if a.style != "none" else []
+        marks = read_moods(words, a.moods, out.with_suffix(".语气.json"), keep=not a.no_video) if a.style != "none" else []
         track, report = visemes.build(units, pcm, marks, a.style, tail=.7 if marks and marks[-1][0] != "平静" else .35)
         gap, bad = check(track, report, Mouth(zip_, json_))
         print(f"逐字时间：{source or '自动听写'}；{len(units)} 个字词，和声音差 {min(report['shifts']) * 1000:.0f} 到 {max(report['shifts']) * 1000:.0f} 毫秒，已逐句校准（吻合度 {report['corr']:.2f}）")
