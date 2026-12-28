@@ -1,0 +1,5 @@
+numpy
+pypinyin
+cmudict
+faster-whisper
+pytest

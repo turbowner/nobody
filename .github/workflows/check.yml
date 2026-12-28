@@ -1,0 +1,27 @@
+name: check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+  digital-human:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: digital-human } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      # 人头文件不进仓库，要用到它的检查会自动跳过，只在本机跑
+      - run: pip install numpy pypinyin cmudict pytest
+      - run: python -m pytest -q -rs
