@@ -1,0 +1,8 @@
+.venv/
+.browsers/
+node_modules/
+__pycache__/
+.pytest_cache/
+# 人头由只许非商业使用的模型生成，不进公开仓库
+faces/
+local.json
